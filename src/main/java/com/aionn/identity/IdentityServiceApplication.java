@@ -3,7 +3,7 @@ package com.aionn.identity;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
-@SpringBootApplication
+@SpringBootApplication(scanBasePackages = "com.aionn")
 public class IdentityServiceApplication {
 
     public static void main(String[] args) {
