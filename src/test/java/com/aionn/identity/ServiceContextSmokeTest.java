@@ -15,6 +15,17 @@ import org.testcontainers.junit.jupiter.Testcontainers;
         "spring.flyway.locations=classpath:db",
         "identity.mfa.encryption-key=local-mfa-key-change-me-32chars",
         "identity.jwt.secret=local-jwt-secret-change-me-32bytes!",
+        "CLOUDINARY_CLOUD_NAME=local-cloud",
+        "CLOUDINARY_API_KEY=local-key",
+        "CLOUDINARY_API_SECRET=local-secret",
+        "IDENTITY_KYC_SHUFTI_CLIENT_ID=local-client",
+        "IDENTITY_KYC_SHUFTI_SECRET_KEY=local-secret",
+        "IDENTITY_KYC_SHUFTI_CALLBACK_URL=http://localhost/kyc/callback",
+        "IDENTITY_AUTH_GOOGLE_CLIENT_ID=local-google-client",
+        "CAPTCHA_GOOGLE_SECRET_KEY=local-captcha-secret",
+        "TWILIO_ACCOUNT_SID=local-twilio-sid",
+        "TWILIO_AUTH_TOKEN=local-twilio-token",
+        "TWILIO_FROM_PHONE_NUMBER=+10000000000",
         "management.health.redis.enabled=false"
 })
 @Testcontainers
