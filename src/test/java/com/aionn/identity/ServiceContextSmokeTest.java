@@ -13,6 +13,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
         "eureka.client.enabled=false",
         "spring.flyway.enabled=true",
         "spring.flyway.locations=classpath:db",
+        "identity.mfa.encryption-key=local-mfa-key-change-me-32chars",
+        "identity.jwt.secret=local-jwt-secret-change-me-32bytes!",
         "management.health.redis.enabled=false"
 })
 @Testcontainers
