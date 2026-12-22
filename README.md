@@ -60,7 +60,8 @@ All REST responses use the shared `ApiResponse<T>` envelope. Protected endpoints
 | `/api/v1/addresses` | List/create/update/delete addresses and set default (authenticated). |
 | `/api/v1/geography` | Countries, provinces, districts, wards lookup. |
 | `/api/v1/preferences` | Read preferences; update general, notification, and AI-privacy settings (authenticated). |
-| `/api/v1/security` | Change password, password-reset request/complete; MFA state/setup/enable/disable/backup codes and security audit logs (authenticated). |
+| `/api/v1/security/password-reset-requests`, `/api/v1/security/password-reset` | Public password-reset request and completion (signed-out flow, no access token required). |
+| `/api/v1/security` | Change password; MFA state/setup/enable/disable/backup codes and security audit logs (authenticated). |
 | `/api/v1/kyc` | List/get/create KYC profiles, generate verification session, refresh status (authenticated). |
 | `/api/v1/kyc/webhooks/shufti` | Public Shufti callback, signature-verified before applying review data. |
 | `/api/v1/admin/kyc` | KYC analytics, queue by status, detail, in-review/approve/reject (`SYSTEM_ADMIN` or `CS_ADMIN`). |
@@ -81,7 +82,7 @@ Domain events published to Kafka through the outbox: `PasswordResetRequestedInte
 
 ## Background jobs
 
-Scheduled jobs use ShedLock so only one instance runs each task:
+Scheduled jobs use ShedLock so only one instance runs each task; `shared-messaging` provides `@EnableSchedulerLock`, the JDBC `LockProvider`, and the `shedlock` table migration through the shared Flyway location:
 
 | Job | Schedule | Purpose |
 | --- | --- | --- |
@@ -110,7 +111,7 @@ Secrets are supplied through environment variables (local `envs/identity.env`; K
 | `IDENTITY_AUTH_GOOGLE_PROVIDER`, `IDENTITY_AUTH_GOOGLE_CLIENT_ID`, `IDENTITY_AUTH_GOOGLE_TOKEN_INFO_URL` | `remote`, empty, Google tokeninfo URL | Google social-login verification. |
 | `CAPTCHA_PROVIDER`, `CAPTCHA_GOOGLE_SITE_KEY`, `CAPTCHA_GOOGLE_SECRET_KEY`, `CAPTCHA_EXPECTED_TOKEN` | `google`, empty, empty, empty | Registration CAPTCHA; `expected-token` is used with `mock` provider. |
 | `IDENTITY_REGISTRATION_EXPOSE_OTP` | `false` (local Compose `true`) | Return OTP in registration response for local testing only. |
-| `IDENTITY_KYC_PROVIDER`, `IDENTITY_KYC_SHUFTI_CLIENT_ID`, `IDENTITY_KYC_SHUFTI_SECRET_KEY`, `IDENTITY_KYC_SHUFTI_CALLBACK_URL`, `IDENTITY_KYC_SHUFTI_SANDBOX` | `shufti`, empty, empty, localhost callback, `true` | Shufti KYC integration. |
+| `IDENTITY_KYC_PROVIDER`, `IDENTITY_KYC_SHUFTI_CLIENT_ID`, `IDENTITY_KYC_SHUFTI_SECRET_KEY`, `IDENTITY_KYC_SHUFTI_CALLBACK_URL`, `IDENTITY_KYC_SHUFTI_SANDBOX` | `shufti`, empty, empty, `http://localhost:8080/api/v1/kyc/webhooks/shufti`, `true` | Shufti KYC integration. Set `IDENTITY_KYC_SHUFTI_CALLBACK_URL` to an externally reachable URL of this service's webhook endpoint (port `8081` directly or through the gateway); the localhost default is not reachable by Shufti. |
 | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_AVATAR_FOLDER`, `CLOUDINARY_KYC_FOLDER` | empty, empty, empty, `identity/avatars`, `identity/kyc` | Cloudinary media integration. |
 | `IDENTITY_ACCOUNT_DELETION_GRACE_DAYS`, `IDENTITY_ACCOUNT_OTP_EXPIRY_SECONDS` | `30`, `300` | Account deletion grace period and account OTP lifetime. |
 | `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`, `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_DISPLAY_NAME` | empty, empty, `sys_admin`, `System Administrator` | Initial `SYSTEM_ADMIN` bootstrap, active only with Spring profile `prod`. |
@@ -120,25 +121,43 @@ Startup checks fail fast if `IDENTITY_JWT_SECRET` or `IDENTITY_MFA_ENCRYPTION_KE
 
 ## Development
 
-Requires Java 21. Tests use JUnit 5, Spring web slices, ArchUnit, and Testcontainers (PostgreSQL + Redis) for the full Spring context smoke test.
+Requires Java 21 and a working Docker-compatible container runtime (Testcontainers starts PostgreSQL and Redis for the full Spring context smoke test). Tests use JUnit 5, Spring web slices, ArchUnit, and Testcontainers. The build resolves `com.aionn.platform:shared-*` artifacts from GitHub Packages or `mavenLocal`; set `GITHUB_ACTOR` and `GITHUB_TOKEN` (or Gradle properties `gpr.user`/`gpr.key`) before building a clean checkout, or install the shared artifacts to `mavenLocal`.
+
+With the default providers, startup configuration validation (`IdentityProviderConfigurationValidator`) also requires non-empty `CLOUDINARY_CLOUD_NAME`/`CLOUDINARY_API_KEY`/`CLOUDINARY_API_SECRET`, `IDENTITY_KYC_SHUFTI_CLIENT_ID`/`IDENTITY_KYC_SHUFTI_SECRET_KEY`/`IDENTITY_KYC_SHUFTI_CALLBACK_URL`, `IDENTITY_AUTH_GOOGLE_CLIENT_ID`, and `CAPTCHA_GOOGLE_SECRET_KEY`, plus `IDENTITY_JWT_SECRET` and `IDENTITY_MFA_ENCRYPTION_KEY`. The workspace Compose setup supplies local placeholder values through `envs/identity.env`.
 
 ```bash
+chmod +x ./gradlew
 ./gradlew test
 ./gradlew bootRun
 ./gradlew bootJar
 ```
 
-Build and run the container image (the Dockerfile copies the already-built boot jar):
+Build and run the container image (the Dockerfile copies the already-built boot jar). The example joins the workspace Compose network `aionn_default` (project name `aionn`) so `postgres-identity`, `redis`, `aionn-discovery`, and `kafka` resolve; start those Compose services first and replace the placeholder values with your local secrets:
 
 ```bash
+chmod +x ./gradlew
+export POSTGRES_PASSWORD='change-me'
+export REDIS_PASSWORD='redis'
 ./gradlew bootJar
 docker build -t aionn-identity-service .
-docker run --rm -p 8081:8081 \
+docker run --rm -p 8081:8081 --network aionn_default \
   -e POSTGRES_HOST=postgres-identity \
   -e POSTGRES_USER=aionn_identity_app \
-  -e POSTGRES_PASSWORD=<secret> \
-  -e IDENTITY_JWT_SECRET=<secret> \
-  -e IDENTITY_MFA_ENCRYPTION_KEY=<secret> \
+  -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+  -e REDIS_HOST=redis \
+  -e REDIS_PASSWORD="$REDIS_PASSWORD" \
+  -e EUREKA_URL=http://aionn-discovery:8761/eureka/ \
+  -e SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9092 \
+  -e IDENTITY_JWT_SECRET='local-jwt-secret-change-me-32bytes!' \
+  -e IDENTITY_MFA_ENCRYPTION_KEY='local-mfa-key-change-me-32chars' \
+  -e CLOUDINARY_CLOUD_NAME=local-cloud \
+  -e CLOUDINARY_API_KEY=local-key \
+  -e CLOUDINARY_API_SECRET=local-secret \
+  -e IDENTITY_AUTH_GOOGLE_CLIENT_ID=local-google-client \
+  -e CAPTCHA_GOOGLE_SECRET_KEY=local-captcha-secret \
+  -e IDENTITY_KYC_SHUFTI_CLIENT_ID=local-client \
+  -e IDENTITY_KYC_SHUFTI_SECRET_KEY=local-secret \
+  -e IDENTITY_KYC_SHUFTI_CALLBACK_URL=http://localhost/kyc/callback \
   aionn-identity-service
 ```
 
