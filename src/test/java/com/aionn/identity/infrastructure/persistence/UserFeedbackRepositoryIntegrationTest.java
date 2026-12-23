@@ -20,6 +20,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import com.aionn.identity.domain.valueobject.FeedbackCategory;
 import com.aionn.identity.domain.valueobject.FeedbackStatus;
 import com.aionn.identity.infrastructure.persistence.entity.UserFeedbackEntity;
+import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -57,19 +58,37 @@ class UserFeedbackRepositoryIntegrationTest {
     private com.aionn.identity.infrastructure.persistence.repository.feedback.UserFeedbackRepository repository;
     @Autowired
     private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private EntityManager entityManager;
 
     @Test
     void savesAndQueriesUserFeedbackOnMigratedPostgres() {
-        UserFeedbackEntity entity = UserFeedbackEntity.builder()
+        UserFeedbackEntity older = UserFeedbackEntity.builder()
                 .feedbackId("fb-1").userId("user-1").category(FeedbackCategory.GENERAL)
                 .subject("Question").content("Hello support").rating((short) 5)
                 .contactEmail("buyer@example.test").status(FeedbackStatus.OPEN).build();
+        repository.saveAndFlush(older);
+        entityManager.clear();
 
-        repository.saveAndFlush(entity);
+        UserFeedbackEntity reloaded = repository.findById("fb-1").orElseThrow();
+        assertThat(reloaded.getUserId()).isEqualTo("user-1");
+        assertThat(reloaded.getCategory()).isEqualTo(FeedbackCategory.GENERAL);
+        assertThat(reloaded.getStatus()).isEqualTo(FeedbackStatus.OPEN);
+        assertThat(reloaded.getContactEmail()).isEqualTo("buyer@example.test");
+        assertThat(reloaded.getContent()).isEqualTo("Hello support");
+        assertThat(reloaded.getRating()).isEqualTo((short) 5);
 
-        assertThat(repository.findById("fb-1")).isPresent();
+        UserFeedbackEntity newer = UserFeedbackEntity.builder()
+                .feedbackId("fb-2").userId("user-1").category(FeedbackCategory.BUG)
+                .subject("Bug").content("Something broke").rating((short) 3)
+                .status(FeedbackStatus.OPEN).build();
+        repository.saveAndFlush(newer);
+        jdbcTemplate.update("UPDATE user_feedbacks SET created_at = NOW() - INTERVAL '1 hour' WHERE feedback_id = 'fb-1'");
+        entityManager.clear();
+
         List<UserFeedbackEntity> byUser = repository.findByUserIdOrderByCreatedAtDesc("user-1");
-        assertThat(byUser).extracting(UserFeedbackEntity::getFeedbackId).containsExactly("fb-1");
+        assertThat(byUser).extracting(UserFeedbackEntity::getFeedbackId)
+                .containsExactly("fb-2", "fb-1");
     }
 
     @Test
