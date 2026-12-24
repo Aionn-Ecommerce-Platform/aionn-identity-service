@@ -68,6 +68,10 @@ cloudinary:
   upload-base-url: ${CLOUDINARY_UPLOAD_BASE_URL:https://api.cloudinary.com/v1_1}
 
 aionn:
+  identity:
+    account-deletion:
+      redrive-interval-ms: ${IDENTITY_ACCOUNT_DELETION_REDRIVE_INTERVAL_MS:600000}
+      redrive-initial-delay-ms: ${IDENTITY_ACCOUNT_DELETION_REDRIVE_INITIAL_DELAY_MS:120000}
   web:
     default-locale: ${AIONN_WEB_DEFAULT_LOCALE:vi}
   shared:
