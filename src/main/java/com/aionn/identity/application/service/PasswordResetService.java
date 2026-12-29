@@ -30,6 +30,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -40,6 +41,7 @@ public class PasswordResetService {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final UserSecurityPort userSecurityPort;
+    private final PhoneIdentityNormalizer phoneIdentityNormalizer;
     private final PasswordResetPort passwordResetPort;
     private final SecurityAuditPort securityAuditPort;
     private final PasswordHasherPort passwordHasher;
@@ -79,8 +81,9 @@ public class PasswordResetService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void requestPasswordReset(String identity, String ipAddress) {
         log.info("Processing password reset request");
-        enforcePasswordResetRateLimit(identity, ipAddress);
-        var user = userSecurityPort.findByIdentity(identity);
+        String lookupIdentity = phoneIdentityNormalizer.normalizeIfPhone(identity).orElse(identity);
+        enforcePasswordResetRateLimit(lookupIdentity, ipAddress);
+        var user = findUserSecurityByIdentity(lookupIdentity, identity);
         if (user.isEmpty()) {
             log.debug("Password reset requested for unknown identity (silently ignored)");
             return;
@@ -95,6 +98,15 @@ public class PasswordResetService {
         securityAuditPort.saveAuditLog(user.get().userId(), SecurityAuditEventType.PASSWORD_RESET_REQUESTED, ipAddress);
         identityMetrics.passwordResetLifecycle("requested");
         integrationEventPublisher.publishPasswordResetRequested(user.get().userId(), token);
+    }
+
+    private Optional<UserSecurityPort.UserSecurityData> findUserSecurityByIdentity(
+            String lookupIdentity, String rawIdentity) {
+        Optional<UserSecurityPort.UserSecurityData> user = userSecurityPort.findByIdentity(lookupIdentity);
+        if (user.isEmpty() && !lookupIdentity.equals(rawIdentity)) {
+            return userSecurityPort.findByIdentity(rawIdentity);
+        }
+        return user;
     }
 
     private void enforcePasswordResetRateLimit(String identity, String ipAddress) {

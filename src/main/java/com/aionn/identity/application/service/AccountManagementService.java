@@ -50,6 +50,7 @@ import java.time.Duration;
 public class AccountManagementService {
 
     private final UserPersistencePort userPersistencePort;
+    private final PhoneIdentityNormalizer phoneIdentityNormalizer;
     private final IdentityNotificationPort notificationPort;
     private final IdentityIntegrationEventPublisherPort integrationEventPublisher;
     private final UserOtpChallengeStorePort userOtpChallengeStore;
@@ -173,7 +174,8 @@ public class AccountManagementService {
         if (newPhone == null || newPhone.isBlank()) {
             throw new IdentityException(IdentityErrorCode.PHONE_REQUIRED, "New phone must not be blank");
         }
-        if (userPersistencePort.existsByPhone(newPhone)) {
+        String normalizedPhone = normalizePhone(newPhone);
+        if (userPersistencePort.existsByPhone(normalizedPhone)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
 
@@ -182,13 +184,21 @@ public class AccountManagementService {
                 userId,
                 UserOtpPurpose.CHANGE_PHONE,
                 OtpChannel.PHONE,
-                newPhone,
+                normalizedPhone,
                 otpCode,
-                newPhone,
+                normalizedPhone,
                 nowUtc().plusSeconds(accountManagementPolicy.otpExpirySeconds()),
                 0));
-        notificationPort.sendPhoneOtp(newPhone, otpCode);
+        notificationPort.sendPhoneOtp(normalizedPhone, otpCode);
         log.info("Phone change OTP sent to new phone for user: {}", userId);
+    }
+
+    private String normalizePhone(String phone) {
+        try {
+            return phoneIdentityNormalizer.toE164(phone).value();
+        } catch (IllegalArgumentException ex) {
+            throw new IdentityException(IdentityErrorCode.PHONE_INVALID);
+        }
     }
 
     public UserProfileView confirmPhoneChange(String userId, String otpCode) {

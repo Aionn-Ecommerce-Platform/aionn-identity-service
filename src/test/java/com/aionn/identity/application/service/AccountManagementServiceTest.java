@@ -11,6 +11,7 @@ import com.aionn.identity.application.dto.user.view.DataExportRequestView;
 import com.aionn.identity.application.dto.user.view.DeletionRequestView;
 import com.aionn.identity.application.mapper.UserResultMapper;
 import com.aionn.identity.application.policy.AccountManagementPolicy;
+import com.aionn.identity.application.policy.RegistrationPolicy;
 import com.aionn.identity.application.port.out.auth.AuthSessionPersistencePort;
 import com.aionn.identity.application.port.out.auth.RefreshTokenStorePort;
 import com.aionn.identity.application.port.out.integration.IdentityIntegrationEventPublisherPort;
@@ -81,6 +82,8 @@ class AccountManagementServiceTest {
         @Mock
         private AccountManagementPolicy accountManagementPolicy;
         @Mock
+        private RegistrationPolicy registrationPolicy;
+        @Mock
         private UserResultMapper userResultMapper;
         @Mock
         private UserSecurityPort userSecurityPort;
@@ -103,8 +106,10 @@ class AccountManagementServiceTest {
 
         @BeforeEach
         void setUp() {
+                PhoneIdentityNormalizer phoneIdentityNormalizer = new PhoneIdentityNormalizer(registrationPolicy);
                 service = new AccountManagementService(
-                                userPersistencePort, notificationPort, integrationEventPublisher,
+                                userPersistencePort, phoneIdentityNormalizer, notificationPort,
+                                integrationEventPublisher,
                                 userOtpChallengeStore, accountDeletionPort, dataExportPort,
                                 authSessionPersistencePort, refreshTokenStore,
                                 accountManagementPolicy, userResultMapper,
@@ -116,6 +121,9 @@ class AccountManagementServiceTest {
                                 .when(userOtpChallengeStore.tryAcquireAttempt(
                                                 any(), any(), any(Integer.class), any()))
                                 .thenReturn(true);
+                org.mockito.Mockito.lenient()
+                                .when(registrationPolicy.defaultCountryCallingCode())
+                                .thenReturn("VN");
         }
 
         private static IdentityUser activeUser() {
@@ -465,6 +473,28 @@ class AccountManagementServiceTest {
 
                 verify(userOtpChallengeStore).save(any(UserOtpChallenge.class));
                 verify(notificationPort).sendPhoneOtp(eq("+15550001"), anyString());
+        }
+
+        @Test
+        void requestPhoneChangeOtpNormalizesLocalPhoneBeforeCheckingAndSending() {
+                when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(false);
+                when(accountManagementPolicy.otpExpirySeconds()).thenReturn(300);
+
+                service.requestPhoneChangeOtp(USER_ID, "0912345678");
+
+                verify(userPersistencePort).existsByPhone("+84912345678");
+                verify(notificationPort).sendPhoneOtp(eq("+84912345678"), anyString());
+                verify(userOtpChallengeStore).save(any(UserOtpChallenge.class));
+        }
+
+        @Test
+        void requestPhoneChangeOtpRejectsInvalidPhone() {
+                when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+
+                assertErrorCode(IdentityErrorCode.PHONE_INVALID,
+                                () -> service.requestPhoneChangeOtp(USER_ID, "not-a-phone"));
+                verify(userOtpChallengeStore, never()).save(any());
         }
 
         @Test

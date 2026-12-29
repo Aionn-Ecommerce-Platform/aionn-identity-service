@@ -92,6 +92,7 @@ class RegistrationServiceTest {
 
         @BeforeEach
         void setUp() {
+                PhoneIdentityNormalizer phoneIdentityNormalizer = new PhoneIdentityNormalizer(registrationPolicy);
                 registrationService = new RegistrationService(
                                 userPersistencePort,
                                 authSessionPersistencePort,
@@ -104,6 +105,7 @@ class RegistrationServiceTest {
                                 passwordHasher,
                                 registrationResultMapper,
                                 registrationPolicy,
+                                phoneIdentityNormalizer,
                                 registrationLockManager,
                                 identityMetrics,
                                 Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
@@ -148,6 +150,33 @@ class RegistrationServiceTest {
                 verify(registrationRateLimiter).check("PHONE", "+84912345678", 3, 300);
                 assertThat(result.regId()).isEqualTo(savedSession.getRegId());
                 assertThat(result.otpCode()).isEqualTo(savedSession.getOtpCode());
+        }
+
+        @Test
+        void initiateNormalizesPhoneTypedWithCallingCodeWithoutPlus() {
+                stubCommonRegistrationPolicy();
+                when(captchaTokenValidator.isValid("captcha-ok")).thenReturn(true);
+                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(false);
+                when(registrationRateLimiter.check("IP", "203.0.113.10", 5, 60)).thenReturn(true);
+                when(registrationRateLimiter.check("PHONE", "+84912345678", 3, 300)).thenReturn(true);
+                when(registrationResultMapper.toInitiateResult(any(RegistrationVerificationSession.class), anyString()))
+                                .thenAnswer(invocation -> {
+                                        RegistrationVerificationSession session = invocation.getArgument(0);
+                                        return new InitiateRegistrationResult(
+                                                        session.getRegId(),
+                                                        session.getResendAvailableAt(),
+                                                        session.getExpiredAt(),
+                                                        invocation.getArgument(1));
+                                });
+
+                registrationService.initiate(
+                                new InitiateRegistrationCommand("84912345678", "captcha-ok", "203.0.113.10"));
+
+                ArgumentCaptor<RegistrationVerificationSession> sessionCaptor = ArgumentCaptor
+                                .forClass(RegistrationVerificationSession.class);
+                verify(registrationSessionStore).save(sessionCaptor.capture());
+                assertThat(sessionCaptor.getValue().getPhoneNumber()).isEqualTo("+84912345678");
+                verify(notificationPort).sendRegistrationOtp(eq("+84912345678"), anyString());
         }
 
         @Test

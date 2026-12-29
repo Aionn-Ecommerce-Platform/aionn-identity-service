@@ -64,6 +64,7 @@ public class RegistrationService {
     private final PasswordHasherPort passwordHasher;
     private final RegistrationResultMapper registrationResultMapper;
     private final RegistrationPolicy registrationPolicy;
+    private final PhoneIdentityNormalizer phoneIdentityNormalizer;
     private final RegistrationLockManagerPort registrationLockManager;
     private final IdentityMetricsPort identityMetrics;
 
@@ -228,12 +229,7 @@ public class RegistrationService {
 
     private PhoneNumber validateAndNormalizePhoneNumber(String identity) {
         try {
-            PhoneNumber phoneNumber = PhoneNumber.of(identity);
-            if (!phoneNumber.isE164()) {
-                phoneNumber = PhoneNumber.of(phoneNumber.toE164(
-                        registrationPolicy.defaultCountryCallingCode()));
-            }
-            return phoneNumber;
+            return phoneIdentityNormalizer.toE164(identity);
         } catch (IllegalArgumentException e) {
             throw new IdentityException(IdentityErrorCode.PHONE_INVALID);
         }

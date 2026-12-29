@@ -43,6 +43,7 @@ class PasswordResetServiceTest {
     private static final String IP = "127.0.0.1";
 
     @Mock private UserSecurityPort userSecurityPort;
+    @Mock private PhoneIdentityNormalizer phoneIdentityNormalizer;
     @Mock private PasswordResetPort passwordResetPort;
     @Mock private SecurityAuditPort securityAuditPort;
     @Mock private PasswordHasherPort passwordHasher;
@@ -62,7 +63,7 @@ class PasswordResetServiceTest {
         lenient().when(abuseRateLimiter.check(anyString(), anyString(), any(Integer.class), any(Integer.class)))
                 .thenReturn(true);
         service = new PasswordResetService(
-                userSecurityPort, passwordResetPort, securityAuditPort, passwordHasher,
+                userSecurityPort, phoneIdentityNormalizer, passwordResetPort, securityAuditPort, passwordHasher,
                 authSessionPersistencePort, refreshTokenStore,
                 integrationEventPublisher, identityMetrics, authPolicy, abuseRateLimiter,
                 Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
@@ -139,6 +140,37 @@ class PasswordResetServiceTest {
         verify(integrationEventPublisher).publishPasswordResetRequested(eq(USER_ID), anyString());
         verify(securityAuditPort).saveAuditLog(USER_ID,
                 SecurityAuditEventType.PASSWORD_RESET_REQUESTED, IP);
+    }
+
+    @Test
+    void requestPasswordResetNormalizesPhoneIdentityBeforeLookup() {
+        when(phoneIdentityNormalizer.normalizeIfPhone("0912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678"))
+                .thenReturn(Optional.of(userSecurity()));
+        when(authPolicy.passwordResetTokenTtlMinutes()).thenReturn(30);
+
+        service.requestPasswordReset("0912345678", IP);
+
+        verify(userSecurityPort).findByIdentity("+84912345678");
+        verify(userSecurityPort, never()).findByIdentity("0912345678");
+        verify(passwordResetPort).savePasswordResetTokenHash(anyString(), eq(USER_ID),
+                any(Instant.class));
+    }
+
+    @Test
+    void requestPasswordResetFallsBackToRawIdentityWhenNormalizedPhoneHasNoAccount() {
+        when(phoneIdentityNormalizer.normalizeIfPhone("84912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678")).thenReturn(Optional.empty());
+        when(userSecurityPort.findByIdentity("84912345678"))
+                .thenReturn(Optional.of(userSecurity()));
+        when(authPolicy.passwordResetTokenTtlMinutes()).thenReturn(30);
+
+        service.requestPasswordReset("84912345678", IP);
+
+        verify(passwordResetPort).savePasswordResetTokenHash(anyString(), eq(USER_ID),
+                any(Instant.class));
     }
 
     @Test

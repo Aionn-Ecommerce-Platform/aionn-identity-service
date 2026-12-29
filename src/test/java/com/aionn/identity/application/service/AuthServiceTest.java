@@ -79,6 +79,8 @@ class AuthServiceTest {
     @Mock
     private UserSecurityPort userSecurityPort;
     @Mock
+    private PhoneIdentityNormalizer phoneIdentityNormalizer;
+    @Mock
     private AuthSessionPersistencePort authSessionPersistencePort;
     @Mock
     private SocialLinkPersistencePort socialLinkPersistencePort;
@@ -119,7 +121,7 @@ class AuthServiceTest {
         lenient().when(mfaCodeFormatPolicy.backupCodeLength()).thenReturn(8);
         lenient().when(totpReplayGuard.claim(anyString(), anyString())).thenReturn(true);
         authService = new AuthService(
-                userPersistencePort, userSecurityPort, authSessionPersistencePort,
+                userPersistencePort, userSecurityPort, phoneIdentityNormalizer, authSessionPersistencePort,
                 socialLinkPersistencePort, mfaPersistencePort, passwordHasher,
                 totpManager, totpReplayGuard, accessTokenIssuer, socialTokenVerifier, authPolicy,
                 mfaCodeFormatPolicy,
@@ -168,7 +170,7 @@ class AuthServiceTest {
                 .thenThrow(new org.springframework.dao.DataIntegrityViolationException("dup"));
 
         assertErrorCode(IdentityErrorCode.ACCOUNT_ALREADY_EXISTS,
-                () -> authService.socialLogin(new SocialLoginCommand("google", "token", "ip", "ua")));
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
     }
 
     @Test
@@ -273,6 +275,55 @@ class AuthServiceTest {
         verify(identityMetrics).loginAttempt("success");
         verify(identityMetrics).sessionLifecycle("created");
         verify(refreshTokenStore).store(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void loginNormalizesPhoneIdentityBeforeLookup() {
+        LoginResult expected = new LoginResult(USER_ID, SESSION_ID, "access-token", "refresh",
+                Instant.now(), Instant.now().plus(Duration.ofDays(7)));
+        when(phoneIdentityNormalizer.normalizeIfPhone("0912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678"))
+                .thenReturn(Optional.of(security(false, null)));
+        when(passwordHasher.matches("pw", "hash")).thenReturn(true);
+        when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(false, null)));
+        when(authPolicy.sessionExpiresDays()).thenReturn(7L);
+        stubTokenIssuance();
+        when(authResultMapper.toLoginResult(any(AuthSession.class), eq("access-token"), anyString(),
+                any(Instant.class))).thenReturn(expected);
+
+        LoginResult result = authService.login(
+                new LoginCommand("0912345678", "pw", null, "127.0.0.1", "agent"));
+
+        assertThat(result).isSameAs(expected);
+        verify(userSecurityPort).findByIdentity("+84912345678");
+        verify(userSecurityPort, never()).findByIdentity("0912345678");
+    }
+
+    @Test
+    void loginFallsBackToRawIdentityWhenNormalizedPhoneHasNoAccount() {
+        LoginResult expected = new LoginResult(USER_ID, SESSION_ID, "access-token", "refresh",
+                Instant.now(), Instant.now().plus(Duration.ofDays(7)));
+        when(phoneIdentityNormalizer.normalizeIfPhone("84912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678")).thenReturn(Optional.empty());
+        when(userSecurityPort.findByIdentity("84912345678"))
+                .thenReturn(Optional.of(security(false, null)));
+        when(passwordHasher.matches("pw", "hash")).thenReturn(true);
+        when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(false, null)));
+        when(authPolicy.sessionExpiresDays()).thenReturn(7L);
+        stubTokenIssuance();
+        when(authResultMapper.toLoginResult(any(AuthSession.class), eq("access-token"), anyString(),
+                any(Instant.class))).thenReturn(expected);
+
+        LoginResult result = authService.login(
+                new LoginCommand("84912345678", "pw", null, "127.0.0.1", "agent"));
+
+        assertThat(result).isSameAs(expected);
+        verify(userSecurityPort).findByIdentity("+84912345678");
+        verify(userSecurityPort).findByIdentity("84912345678");
     }
 
     @Test
@@ -459,16 +510,104 @@ class AuthServiceTest {
         when(socialLinkPersistencePort.findByProviderAndProviderUserId(AuthProvider.GOOGLE, "puid"))
                 .thenReturn(Optional.of(SocialLink.createNew("sl-1", USER_ID, AuthProvider.GOOGLE, "puid", TEST_CLOCK)));
         when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(false, null)));
         when(authPolicy.sessionExpiresDays()).thenReturn(7L);
         stubTokenIssuance();
         when(authResultMapper.toSocialLoginResult(any(AuthSession.class), eq("access-token"), anyString(),
                 any(Instant.class), eq(false))).thenReturn(expected);
 
         SocialLoginResult result = authService.socialLogin(
-                new SocialLoginCommand("google", "token", "ip", "ua"));
+                new SocialLoginCommand("google", "token", null, "ip", "ua"));
 
         assertThat(result).isSameAs(expected);
         verify(identityMetrics).socialAuth("GOOGLE", "success");
+        verify(userSecurityPort).resetFailedLoginAttempts(USER_ID);
+    }
+
+    @Test
+    void socialLoginExistingAccountRequiresMfaCodeWhenMfaEnabled() {
+        stubLinkedSocialLogin();
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(true, "secret")));
+
+        assertErrorCode(IdentityErrorCode.OTP_REQUIRED,
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
+
+        verify(userSecurityPort, never()).resetFailedLoginAttempts(USER_ID);
+        verify(authSessionPersistencePort, never()).save(any(AuthSession.class));
+        verify(totpManager, never()).verifyCode(anyString(), anyString());
+    }
+
+    @Test
+    void socialLoginExistingAccountSucceedsWithValidMfaCode() {
+        SocialLoginResult expected = new SocialLoginResult(USER_ID, SESSION_ID, "access-token", "refresh",
+                Instant.now(), Instant.now().plus(Duration.ofDays(7)), false);
+        stubLinkedSocialLogin();
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(true, "secret")));
+        when(totpManager.verifyCode("secret", "123456")).thenReturn(true);
+        when(authPolicy.sessionExpiresDays()).thenReturn(7L);
+        stubTokenIssuance();
+        when(authResultMapper.toSocialLoginResult(any(AuthSession.class), eq("access-token"), anyString(),
+                any(Instant.class), eq(false))).thenReturn(expected);
+
+        SocialLoginResult result = authService.socialLogin(
+                new SocialLoginCommand("google", "token", "123456", "ip", "ua"));
+
+        assertThat(result).isSameAs(expected);
+        verify(userSecurityPort).resetFailedLoginAttempts(USER_ID);
+        verify(identityMetrics).socialAuth("GOOGLE", "success");
+    }
+
+    @Test
+    void socialLoginExistingAccountRejectsInvalidMfaCode() {
+        stubLinkedSocialLogin();
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(true, "secret")));
+        when(totpManager.verifyCode("secret", "000000")).thenReturn(false);
+        when(authPolicy.maxFailedLoginAttempts()).thenReturn(5);
+
+        assertErrorCode(IdentityErrorCode.OTP_INVALID,
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", "000000", "ip", "ua")));
+
+        verify(userSecurityPort).recordFailedLoginAttempt(eq(USER_ID), eq(5), any(Instant.class));
+        verify(userSecurityPort, never()).resetFailedLoginAttempts(USER_ID);
+        verify(authSessionPersistencePort, never()).save(any(AuthSession.class));
+    }
+
+    @Test
+    void socialLoginExistingAccountRejectsLockedAccount() {
+        stubLinkedSocialLogin();
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(
+                new UserSecurityPort.UserSecurityData(
+                        USER_ID, "hash", UserStatus.ACTIVE, false, null,
+                        Instant.now(TEST_CLOCK).plus(Duration.ofMinutes(15)), 5)));
+
+        IdentityException ex = assertThrows(IdentityException.class,
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
+
+        assertThat(ex.getErrorCode()).isEqualTo(IdentityErrorCode.USER_INACTIVE.getCode());
+        assertThat(ex.getMessage()).contains("temporarily locked");
+        verify(authSessionPersistencePort, never()).save(any(AuthSession.class));
+        verify(identityMetrics, never()).socialAuth(anyString(), anyString());
+    }
+
+    @Test
+    void socialLoginExistingAccountRejectsNonActiveSecurityStatus() {
+        stubLinkedSocialLogin();
+        when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(
+                new UserSecurityPort.UserSecurityData(
+                        USER_ID, "hash", UserStatus.SUSPENDED, false, null, null, 0)));
+
+        assertErrorCode(IdentityErrorCode.USER_INACTIVE,
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
+
+        verify(authSessionPersistencePort, never()).save(any(AuthSession.class));
+    }
+
+    private void stubLinkedSocialLogin() {
+        when(socialTokenVerifier.verifyAndExtract(AuthProvider.GOOGLE, "token"))
+                .thenReturn(new SocialUserProfile("puid", "s@example.com", "Social User"));
+        when(socialLinkPersistencePort.findByProviderAndProviderUserId(AuthProvider.GOOGLE, "puid"))
+                .thenReturn(Optional.of(SocialLink.createNew("sl-1", USER_ID, AuthProvider.GOOGLE, "puid", TEST_CLOCK)));
+        when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
     }
 
     @Test
@@ -494,12 +633,13 @@ class AuthServiceTest {
                 any(Instant.class), eq(true))).thenReturn(expected);
 
         SocialLoginResult result = authService.socialLogin(
-                new SocialLoginCommand("google", "token", "ip", "ua"));
+                new SocialLoginCommand("google", "token", null, "ip", "ua"));
 
         assertThat(result).isSameAs(expected);
         verify(userPersistencePort).save(any(IdentityUser.class));
         verify(userPersistencePort, never()).existsByUsername(anyString());
         verify(socialLinkPersistencePort).save(any(SocialLink.class), anyString());
+        verify(userSecurityPort, never()).findById(anyString());
     }
 
     @Test
@@ -511,7 +651,7 @@ class AuthServiceTest {
         when(userPersistencePort.findByIdentity("existing@example.com")).thenReturn(Optional.of(activeUser()));
 
         assertErrorCode(IdentityErrorCode.ACCOUNT_LINK_REQUIRED,
-                () -> authService.socialLogin(new SocialLoginCommand("google", "token", "ip", "ua")));
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
 
         verify(userPersistencePort, never()).save(any());
         verify(socialLinkPersistencePort, never()).save(any(), anyString());
@@ -526,7 +666,7 @@ class AuthServiceTest {
         when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.empty());
 
         assertErrorCode(IdentityErrorCode.USER_NOT_FOUND,
-                () -> authService.socialLogin(new SocialLoginCommand("google", "token", "ip", "ua")));
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
     }
 
     @Test
@@ -540,13 +680,13 @@ class AuthServiceTest {
         when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(banned));
 
         assertErrorCode(IdentityErrorCode.USER_INACTIVE,
-                () -> authService.socialLogin(new SocialLoginCommand("google", "token", "ip", "ua")));
+                () -> authService.socialLogin(new SocialLoginCommand("google", "token", null, "ip", "ua")));
     }
 
     @Test
     void socialLoginRejectsUnsupportedProvider() {
         assertErrorCode(IdentityErrorCode.PROVIDER_NOT_SUPPORTED,
-                () -> authService.socialLogin(new SocialLoginCommand("facebook", "token", "ip", "ua")));
+                () -> authService.socialLogin(new SocialLoginCommand("facebook", "token", null, "ip", "ua")));
     }
 
     @Test

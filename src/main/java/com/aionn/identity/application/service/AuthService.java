@@ -59,6 +59,7 @@ import java.time.Clock;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -71,6 +72,7 @@ public class AuthService {
 
     private final UserPersistencePort userPersistencePort;
     private final UserSecurityPort userSecurityPort;
+    private final PhoneIdentityNormalizer phoneIdentityNormalizer;
     private final AuthSessionPersistencePort authSessionPersistencePort;
     private final SocialLinkPersistencePort socialLinkPersistencePort;
     private final MfaPersistencePort mfaPersistencePort;
@@ -90,8 +92,10 @@ public class AuthService {
 
     public LoginResult login(LoginCommand command) {
         log.debug("Login attempt for identity: {}", command.identity());
-        enforceLoginRateLimit(command);
-        IdentityUser user = validateCredentials(command.identity(), command.password());
+        String lookupIdentity = phoneIdentityNormalizer.normalizeIfPhone(command.identity())
+                .orElse(command.identity());
+        enforceLoginRateLimit(command, lookupIdentity);
+        IdentityUser user = validateCredentials(command.identity(), lookupIdentity, command.password());
         validateMfa(user.getUserId(), command.mfaCode());
         userSecurityPort.resetFailedLoginAttempts(user.getUserId());
 
@@ -143,6 +147,9 @@ public class AuthService {
         }
 
         validateActiveUser(user);
+        if (!isNewUser) {
+            validateExistingSocialAccountSecurity(user.getUserId(), command.mfaCode());
+        }
         AuthSession session = createSession(user.getUserId(), command.ipAddress(), command.userAgent());
         AuthSession savedSession = authSessionPersistencePort.save(session);
         String accessToken = issueAccessToken(savedSession);
@@ -309,10 +316,33 @@ public class AuthService {
         }
     }
 
-    private IdentityUser validateCredentials(String identity, String password) {
-        var userSecurity = userSecurityPort.findByIdentity(identity)
+    private IdentityUser validateCredentials(String rawIdentity, String lookupIdentity, String password) {
+        var userSecurity = findUserSecurityByIdentity(lookupIdentity, rawIdentity)
                 .orElseThrow(() -> new IdentityException(IdentityErrorCode.INVALID_CREDENTIALS));
 
+        validateActiveAndUnlockedAccount(userSecurity, lookupIdentity);
+        if (userSecurity.passwordHash() == null || !passwordHasher.matches(password, userSecurity.passwordHash())) {
+            log.warn("Invalid password attempt for identity: {}", lookupIdentity);
+            recordFailedLoginAttempt(userSecurity);
+            identityMetrics.loginAttempt("failed");
+            throw new IdentityException(IdentityErrorCode.INVALID_CREDENTIALS);
+        }
+        return userPersistencePort.findById(userSecurity.userId())
+                .orElseThrow(() -> new IdentityException(IdentityErrorCode.USER_NOT_FOUND));
+    }
+
+    private Optional<UserSecurityPort.UserSecurityData> findUserSecurityByIdentity(
+            String lookupIdentity, String rawIdentity) {
+        Optional<UserSecurityPort.UserSecurityData> userSecurity = userSecurityPort.findByIdentity(lookupIdentity);
+        if (userSecurity.isEmpty() && !lookupIdentity.equals(rawIdentity)) {
+            // A purely numeric username must keep working even when the input also looks like a phone number.
+            return userSecurityPort.findByIdentity(rawIdentity);
+        }
+        return userSecurity;
+    }
+
+    private void validateActiveAndUnlockedAccount(
+            UserSecurityPort.UserSecurityData userSecurity, String identity) {
         if (!userSecurity.status().equals(UserStatus.ACTIVE)) {
             throw new IdentityException(IdentityErrorCode.USER_INACTIVE);
         }
@@ -321,14 +351,14 @@ public class AuthService {
             throw new IdentityException(IdentityErrorCode.USER_INACTIVE,
                     "Account is temporarily locked");
         }
-        if (userSecurity.passwordHash() == null || !passwordHasher.matches(password, userSecurity.passwordHash())) {
-            log.warn("Invalid password attempt for identity: {}", identity);
-            recordFailedLoginAttempt(userSecurity);
-            identityMetrics.loginAttempt("failed");
-            throw new IdentityException(IdentityErrorCode.INVALID_CREDENTIALS);
-        }
-        return userPersistencePort.findById(userSecurity.userId())
+    }
+
+    private void validateExistingSocialAccountSecurity(String userId, String mfaCode) {
+        var userSecurity = userSecurityPort.findById(userId)
                 .orElseThrow(() -> new IdentityException(IdentityErrorCode.USER_NOT_FOUND));
+        validateActiveAndUnlockedAccount(userSecurity, userId);
+        validateMfa(userId, mfaCode);
+        userSecurityPort.resetFailedLoginAttempts(userId);
     }
 
     private void validateMfa(String userId, String mfaCode) {
@@ -423,8 +453,8 @@ public class AuthService {
         return boundedBase + "_" + suffix;
     }
 
-    private void enforceLoginRateLimit(LoginCommand command) {
-        String identityKey = Sha256Hasher.hexDigest(command.identity().trim().toLowerCase(Locale.ROOT));
+    private void enforceLoginRateLimit(LoginCommand command, String identity) {
+        String identityKey = Sha256Hasher.hexDigest(identity.trim().toLowerCase(Locale.ROOT));
         boolean ipAllowed = abuseRateLimiter.check("LOGIN_IP", command.ipAddress(),
                 authPolicy.loginIpMaxAttempts(), authPolicy.loginRateLimitWindowSeconds());
         boolean identityAllowed = abuseRateLimiter.check("LOGIN_IDENTITY", identityKey,
