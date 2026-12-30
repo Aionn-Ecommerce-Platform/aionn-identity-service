@@ -40,6 +40,7 @@ public interface AuthDtoMapper {
 
     @Mapping(target = "provider", source = "request.provider")
     @Mapping(target = "providerToken", source = "request.providerToken")
+    @Mapping(target = "mfaCode", source = "request.mfaCode")
     @Mapping(target = "ipAddress", source = "clientIp")
     @Mapping(target = "userAgent", source = "userAgent")
     SocialLoginCommand toSocialLoginCommand(SocialAuthRequest request, String clientIp, String userAgent);

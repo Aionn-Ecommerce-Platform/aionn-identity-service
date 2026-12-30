@@ -11,6 +11,7 @@ import com.aionn.identity.application.dto.user.view.DataExportRequestView;
 import com.aionn.identity.application.dto.user.view.DeletionRequestView;
 import com.aionn.identity.application.mapper.UserResultMapper;
 import com.aionn.identity.application.policy.AccountManagementPolicy;
+import com.aionn.identity.application.policy.RegistrationPolicy;
 import com.aionn.identity.application.port.out.auth.AuthSessionPersistencePort;
 import com.aionn.identity.application.port.out.auth.RefreshTokenStorePort;
 import com.aionn.identity.application.port.out.integration.IdentityIntegrationEventPublisherPort;
@@ -81,6 +82,8 @@ class AccountManagementServiceTest {
         @Mock
         private AccountManagementPolicy accountManagementPolicy;
         @Mock
+        private RegistrationPolicy registrationPolicy;
+        @Mock
         private UserResultMapper userResultMapper;
         @Mock
         private UserSecurityPort userSecurityPort;
@@ -103,8 +106,10 @@ class AccountManagementServiceTest {
 
         @BeforeEach
         void setUp() {
+                PhoneIdentityNormalizer phoneIdentityNormalizer = new PhoneIdentityNormalizer(registrationPolicy);
                 service = new AccountManagementService(
-                                userPersistencePort, notificationPort, integrationEventPublisher,
+                                userPersistencePort, phoneIdentityNormalizer, notificationPort,
+                                integrationEventPublisher,
                                 userOtpChallengeStore, accountDeletionPort, dataExportPort,
                                 authSessionPersistencePort, refreshTokenStore,
                                 accountManagementPolicy, userResultMapper,
@@ -116,6 +121,9 @@ class AccountManagementServiceTest {
                                 .when(userOtpChallengeStore.tryAcquireAttempt(
                                                 any(), any(), any(Integer.class), any()))
                                 .thenReturn(true);
+                org.mockito.Mockito.lenient()
+                                .when(registrationPolicy.defaultCountryCallingCode())
+                                .thenReturn("VN");
         }
 
         private static IdentityUser activeUser() {
@@ -458,13 +466,39 @@ class AccountManagementServiceTest {
         @Test
         void requestPhoneChangeOtpSendsToNewPhone() {
                 when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
-                when(userPersistencePort.existsByPhone("+15550001")).thenReturn(false);
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                Set.of("+15550001"), USER_ID)).thenReturn(false);
                 when(accountManagementPolicy.otpExpirySeconds()).thenReturn(300);
 
                 service.requestPhoneChangeOtp(USER_ID, "+15550001");
 
                 verify(userOtpChallengeStore).save(any(UserOtpChallenge.class));
                 verify(notificationPort).sendPhoneOtp(eq("+15550001"), anyString());
+        }
+
+        @Test
+        void requestPhoneChangeOtpNormalizesLocalPhoneBeforeCheckingAndSending() {
+                Set<String> equivalentForms = Set.of(
+                                "+84912345678", "84912345678", "0912345678", "912345678");
+                when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                eq(equivalentForms), eq(USER_ID))).thenReturn(false);
+                when(accountManagementPolicy.otpExpirySeconds()).thenReturn(300);
+
+                service.requestPhoneChangeOtp(USER_ID, "0912345678");
+
+                verify(userPersistencePort).existsByPhoneEquivalentExcludingUser(equivalentForms, USER_ID);
+                verify(notificationPort).sendPhoneOtp(eq("+84912345678"), anyString());
+                verify(userOtpChallengeStore).save(any(UserOtpChallenge.class));
+        }
+
+        @Test
+        void requestPhoneChangeOtpRejectsInvalidPhone() {
+                when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+
+                assertErrorCode(IdentityErrorCode.PHONE_INVALID,
+                                () -> service.requestPhoneChangeOtp(USER_ID, "not-a-phone"));
+                verify(userOtpChallengeStore, never()).save(any());
         }
 
         @Test
@@ -478,10 +512,24 @@ class AccountManagementServiceTest {
         @Test
         void requestPhoneChangeOtpRejectsExistingPhone() {
                 when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
-                when(userPersistencePort.existsByPhone("+15550001")).thenReturn(true);
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                Set.of("+15550001"), USER_ID)).thenReturn(true);
 
                 assertErrorCode(IdentityErrorCode.PHONE_ALREADY_EXISTS,
                                 () -> service.requestPhoneChangeOtp(USER_ID, "+15550001"));
+        }
+
+        @Test
+        void requestPhoneChangeOtpRejectsEquivalentLegacyPhoneTakenByAnotherUser() {
+                Set<String> equivalentForms = Set.of(
+                                "+84912345678", "84912345678", "0912345678", "912345678");
+                when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                eq(equivalentForms), eq(USER_ID))).thenReturn(true);
+
+                assertErrorCode(IdentityErrorCode.PHONE_ALREADY_EXISTS,
+                                () -> service.requestPhoneChangeOtp(USER_ID, "+84912345678"));
+                verify(userOtpChallengeStore, never()).save(any());
         }
 
         @Test
@@ -490,7 +538,8 @@ class AccountManagementServiceTest {
                 when(userOtpChallengeStore.find(USER_ID, UserOtpPurpose.CHANGE_PHONE)).thenReturn(
                                 Optional.of(challenge(UserOtpPurpose.CHANGE_PHONE, OtpChannel.PHONE,
                                                 "+15550001", "123456", "+15550001", future(), 0)));
-                when(userPersistencePort.existsByPhone("+15550001")).thenReturn(false);
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                Set.of("+15550001"), USER_ID)).thenReturn(false);
                 when(userPersistencePort.save(any(IdentityUser.class))).thenAnswer(inv -> inv.getArgument(0));
                 when(authSessionPersistencePort.findByUserId(USER_ID)).thenReturn(List.of(activeSession()));
                 when(userResultMapper.toUserProfileView(any(IdentityUser.class))).thenReturn(profileView());
@@ -508,10 +557,27 @@ class AccountManagementServiceTest {
                 when(userOtpChallengeStore.find(USER_ID, UserOtpPurpose.CHANGE_PHONE)).thenReturn(
                                 Optional.of(challenge(UserOtpPurpose.CHANGE_PHONE, OtpChannel.PHONE,
                                                 "+15550001", "123456", "+15550001", future(), 0)));
-                when(userPersistencePort.existsByPhone("+15550001")).thenReturn(true);
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                Set.of("+15550001"), USER_ID)).thenReturn(true);
 
                 assertErrorCode(IdentityErrorCode.PHONE_ALREADY_EXISTS,
                                 () -> service.confirmPhoneChange(USER_ID, "123456"));
+        }
+
+        @Test
+        void confirmPhoneChangeRejectsEquivalentLegacyPhoneTakenByAnotherUser() {
+                Set<String> equivalentForms = Set.of(
+                                "+84912345678", "84912345678", "0912345678", "912345678");
+                when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
+                when(userOtpChallengeStore.find(USER_ID, UserOtpPurpose.CHANGE_PHONE)).thenReturn(
+                                Optional.of(challenge(UserOtpPurpose.CHANGE_PHONE, OtpChannel.PHONE,
+                                                "+84912345678", "123456", "+84912345678", future(), 0)));
+                when(userPersistencePort.existsByPhoneEquivalentExcludingUser(
+                                eq(equivalentForms), eq(USER_ID))).thenReturn(true);
+
+                assertErrorCode(IdentityErrorCode.PHONE_ALREADY_EXISTS,
+                                () -> service.confirmPhoneChange(USER_ID, "123456"));
+                verify(userPersistencePort, never()).save(any(IdentityUser.class));
         }
 
         @Test

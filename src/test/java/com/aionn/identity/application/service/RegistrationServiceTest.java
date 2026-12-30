@@ -92,6 +92,7 @@ class RegistrationServiceTest {
 
         @BeforeEach
         void setUp() {
+                PhoneIdentityNormalizer phoneIdentityNormalizer = new PhoneIdentityNormalizer(registrationPolicy);
                 registrationService = new RegistrationService(
                                 userPersistencePort,
                                 authSessionPersistencePort,
@@ -104,19 +105,21 @@ class RegistrationServiceTest {
                                 passwordHasher,
                                 registrationResultMapper,
                                 registrationPolicy,
+                                phoneIdentityNormalizer,
                                 registrationLockManager,
                                 identityMetrics,
                                 Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
                 lenient().when(registrationSessionStore.tryAcquireVerifyAttempt(
                                 anyString(), any(Integer.class), any()))
                                 .thenReturn(true);
+                lenient().when(registrationPolicy.defaultCountryCallingCode()).thenReturn("VN");
         }
 
         @Test
         void initiateStoresNormalizedSessionAndSendsOtp() {
                 stubCommonRegistrationPolicy();
                 when(captchaTokenValidator.isValid("captcha-ok")).thenReturn(true);
-                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(false);
+                when(userPersistencePort.existsByPhoneEquivalent(any())).thenReturn(false);
                 when(registrationRateLimiter.check("IP", "203.0.113.10", 5, 60)).thenReturn(true);
                 when(registrationRateLimiter.check("PHONE", "+84912345678", 3, 300)).thenReturn(true);
                 when(registrationResultMapper.toInitiateResult(any(RegistrationVerificationSession.class), anyString()))
@@ -151,6 +154,33 @@ class RegistrationServiceTest {
         }
 
         @Test
+        void initiateNormalizesPhoneTypedWithCallingCodeWithoutPlus() {
+                stubCommonRegistrationPolicy();
+                when(captchaTokenValidator.isValid("captcha-ok")).thenReturn(true);
+                when(userPersistencePort.existsByPhoneEquivalent(any())).thenReturn(false);
+                when(registrationRateLimiter.check("IP", "203.0.113.10", 5, 60)).thenReturn(true);
+                when(registrationRateLimiter.check("PHONE", "+84912345678", 3, 300)).thenReturn(true);
+                when(registrationResultMapper.toInitiateResult(any(RegistrationVerificationSession.class), anyString()))
+                                .thenAnswer(invocation -> {
+                                        RegistrationVerificationSession session = invocation.getArgument(0);
+                                        return new InitiateRegistrationResult(
+                                                        session.getRegId(),
+                                                        session.getResendAvailableAt(),
+                                                        session.getExpiredAt(),
+                                                        invocation.getArgument(1));
+                                });
+
+                registrationService.initiate(
+                                new InitiateRegistrationCommand("84912345678", "captcha-ok", "203.0.113.10"));
+
+                ArgumentCaptor<RegistrationVerificationSession> sessionCaptor = ArgumentCaptor
+                                .forClass(RegistrationVerificationSession.class);
+                verify(registrationSessionStore).save(sessionCaptor.capture());
+                assertThat(sessionCaptor.getValue().getPhoneNumber()).isEqualTo("+84912345678");
+                verify(notificationPort).sendRegistrationOtp(eq("+84912345678"), anyString());
+        }
+
+        @Test
         void initiateRejectsInvalidCaptchaBeforeTouchingPersistence() {
                 when(captchaTokenValidator.isValid("captcha-bad")).thenReturn(false);
 
@@ -170,7 +200,7 @@ class RegistrationServiceTest {
                 when(registrationPolicy.lockTimeoutSeconds()).thenReturn(30);
                 when(passwordHasher.hash("Password1!")).thenReturn("hashed-password");
                 when(registrationLockManager.tryLock("+84912345678", 30)).thenReturn(Optional.of("lock-1"));
-                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(false);
+                when(userPersistencePort.existsByPhoneEquivalent(any())).thenReturn(false);
                 when(userPersistencePort.existsByUsername("alice")).thenReturn(false);
                 when(userPersistencePort.save(any(IdentityUser.class)))
                                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -295,7 +325,9 @@ class RegistrationServiceTest {
         void initiateRejectsWhenPhoneAlreadyExists() {
                 when(captchaTokenValidator.isValid("captcha-ok")).thenReturn(true);
                 when(registrationPolicy.defaultCountryCallingCode()).thenReturn("VN");
-                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(true);
+                when(userPersistencePort.existsByPhoneEquivalent(
+                                Set.of("+84912345678", "84912345678", "0912345678", "912345678")))
+                                .thenReturn(true);
 
                 IdentityException ex = assertThrows(IdentityException.class,
                                 () -> registrationService.initiate(
@@ -322,7 +354,7 @@ class RegistrationServiceTest {
         void initiateRejectsWhenRateLimitExceeded() {
                 when(captchaTokenValidator.isValid("captcha-ok")).thenReturn(true);
                 when(registrationPolicy.defaultCountryCallingCode()).thenReturn("VN");
-                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(false);
+                when(userPersistencePort.existsByPhoneEquivalent(any())).thenReturn(false);
                 when(registrationPolicy.ipRateLimitMaxAttempts()).thenReturn(5);
                 when(registrationPolicy.ipRateLimitWindowSeconds()).thenReturn(60);
                 when(registrationPolicy.phoneRateLimitMaxAttempts()).thenReturn(3);
@@ -505,7 +537,7 @@ class RegistrationServiceTest {
                 when(registrationSessionStore.findByRegId("reg-1")).thenReturn(Optional.of(session));
                 when(registrationPolicy.lockTimeoutSeconds()).thenReturn(30);
                 when(registrationLockManager.tryLock("+84912345678", 30)).thenReturn(Optional.of("lock-1"));
-                when(userPersistencePort.existsByPhone("+84912345678")).thenReturn(false);
+                when(userPersistencePort.existsByPhoneEquivalent(any())).thenReturn(false);
                 when(userPersistencePort.existsByUsername("alice")).thenReturn(true);
 
                 IdentityException ex = assertThrows(IdentityException.class,

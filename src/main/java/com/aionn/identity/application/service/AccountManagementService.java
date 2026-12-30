@@ -50,6 +50,7 @@ import java.time.Duration;
 public class AccountManagementService {
 
     private final UserPersistencePort userPersistencePort;
+    private final PhoneIdentityNormalizer phoneIdentityNormalizer;
     private final IdentityNotificationPort notificationPort;
     private final IdentityIntegrationEventPublisherPort integrationEventPublisher;
     private final UserOtpChallengeStorePort userOtpChallengeStore;
@@ -173,7 +174,8 @@ public class AccountManagementService {
         if (newPhone == null || newPhone.isBlank()) {
             throw new IdentityException(IdentityErrorCode.PHONE_REQUIRED, "New phone must not be blank");
         }
-        if (userPersistencePort.existsByPhone(newPhone)) {
+        String normalizedPhone = normalizePhone(newPhone);
+        if (isPhoneTakenByAnotherUser(normalizedPhone, userId)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
 
@@ -182,13 +184,28 @@ public class AccountManagementService {
                 userId,
                 UserOtpPurpose.CHANGE_PHONE,
                 OtpChannel.PHONE,
-                newPhone,
+                normalizedPhone,
                 otpCode,
-                newPhone,
+                normalizedPhone,
                 nowUtc().plusSeconds(accountManagementPolicy.otpExpirySeconds()),
                 0));
-        notificationPort.sendPhoneOtp(newPhone, otpCode);
+        notificationPort.sendPhoneOtp(normalizedPhone, otpCode);
         log.info("Phone change OTP sent to new phone for user: {}", userId);
+    }
+
+    private String normalizePhone(String phone) {
+        try {
+            return phoneIdentityNormalizer.toE164(phone).value();
+        } catch (IllegalArgumentException ex) {
+            throw new IdentityException(IdentityErrorCode.PHONE_INVALID);
+        }
+    }
+
+    private boolean isPhoneTakenByAnotherUser(String normalizedPhone, String userId) {
+        // Legacy rows may still hold the number in a local or plus-less form (e.g. 0912345678),
+        // so compare every equivalent form rather than only the canonical E.164 value.
+        var equivalentForms = phoneIdentityNormalizer.equivalentStoredForms(normalizedPhone);
+        return userPersistencePort.existsByPhoneEquivalentExcludingUser(equivalentForms, userId);
     }
 
     public UserProfileView confirmPhoneChange(String userId, String otpCode) {
@@ -197,8 +214,7 @@ public class AccountManagementService {
                 IdentityErrorCode.PHONE_CHANGE_NOT_FOUND);
         validateOtp(challenge, otpCode);
 
-        if (userPersistencePort.existsByPhone(challenge.pendingValue())
-                && !challenge.pendingValue().equals(user.getPhone())) {
+        if (isPhoneTakenByAnotherUser(challenge.pendingValue(), userId)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
 

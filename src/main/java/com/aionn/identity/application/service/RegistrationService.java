@@ -64,6 +64,7 @@ public class RegistrationService {
     private final PasswordHasherPort passwordHasher;
     private final RegistrationResultMapper registrationResultMapper;
     private final RegistrationPolicy registrationPolicy;
+    private final PhoneIdentityNormalizer phoneIdentityNormalizer;
     private final RegistrationLockManagerPort registrationLockManager;
     private final IdentityMetricsPort identityMetrics;
 
@@ -79,7 +80,7 @@ public class RegistrationService {
         }
 
         PhoneNumber phoneNumber = validateAndNormalizePhoneNumber(command.identity());
-        if (userPersistencePort.existsByPhone(phoneNumber.value())) {
+        if (isPhoneTaken(phoneNumber.value())) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
         enforceRateLimits(command.ipAddress(), phoneNumber.value());
@@ -218,7 +219,7 @@ public class RegistrationService {
     }
 
     private void validateUniqueIdentity(String phoneNumber, String username) {
-        if (userPersistencePort.existsByPhone(phoneNumber)) {
+        if (isPhoneTaken(phoneNumber)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
         if (userPersistencePort.existsByUsername(username)) {
@@ -226,14 +227,16 @@ public class RegistrationService {
         }
     }
 
+    private boolean isPhoneTaken(String normalizedPhone) {
+        // Legacy rows may still hold the number in a local or plus-less form (e.g. 0912345678),
+        // so compare every equivalent form rather than only the canonical E.164 value.
+        return userPersistencePort.existsByPhoneEquivalent(
+                phoneIdentityNormalizer.equivalentStoredForms(normalizedPhone));
+    }
+
     private PhoneNumber validateAndNormalizePhoneNumber(String identity) {
         try {
-            PhoneNumber phoneNumber = PhoneNumber.of(identity);
-            if (!phoneNumber.isE164()) {
-                phoneNumber = PhoneNumber.of(phoneNumber.toE164(
-                        registrationPolicy.defaultCountryCallingCode()));
-            }
-            return phoneNumber;
+            return phoneIdentityNormalizer.toE164(identity);
         } catch (IllegalArgumentException e) {
             throw new IdentityException(IdentityErrorCode.PHONE_INVALID);
         }

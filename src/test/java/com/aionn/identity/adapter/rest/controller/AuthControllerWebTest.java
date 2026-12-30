@@ -249,7 +249,7 @@ class AuthControllerWebTest {
 
                 when(authDtoMapper.toSocialLoginCommand(any(SocialAuthRequest.class), anyString(),
                                 eq("SocialApp/1.0")))
-                                .thenReturn(new SocialLoginCommand("GOOGLE", "google-token-xyz", "10.0.0.1",
+                                .thenReturn(new SocialLoginCommand("GOOGLE", "google-token-xyz", null, "10.0.0.1",
                                                 "SocialApp/1.0"));
                 when(socialAuthInputPort.execute(any())).thenReturn(result);
                 when(authDtoMapper.toAuthTokenResponse(result)).thenReturn(response);
@@ -498,7 +498,7 @@ class AuthControllerWebTest {
         @Test
         void socialLoginWithUnsupportedProviderReturns400() throws Exception {
                 when(authDtoMapper.toSocialLoginCommand(any(SocialAuthRequest.class), anyString(), anyString()))
-                                .thenReturn(new SocialLoginCommand("UNKNOWN", "token", "127.0.0.1", "Agent"));
+                                .thenReturn(new SocialLoginCommand("UNKNOWN", "token", null, "127.0.0.1", "Agent"));
                 when(socialAuthInputPort.execute(any()))
                                 .thenThrow(new IdentityException(IdentityErrorCode.PROVIDER_NOT_SUPPORTED));
 
@@ -517,7 +517,7 @@ class AuthControllerWebTest {
         @Test
         void socialLoginWithInvalidProviderTokenReturns401() throws Exception {
                 when(authDtoMapper.toSocialLoginCommand(any(SocialAuthRequest.class), anyString(), anyString()))
-                                .thenReturn(new SocialLoginCommand("GOOGLE", "bad-token", "127.0.0.1", "Agent"));
+                                .thenReturn(new SocialLoginCommand("GOOGLE", "bad-token", null, "127.0.0.1", "Agent"));
                 when(socialAuthInputPort.execute(any()))
                                 .thenThrow(new IdentityException(IdentityErrorCode.PROVIDER_TOKEN_INVALID));
 
@@ -531,6 +531,60 @@ class AuthControllerWebTest {
                                                 """))
                                 .andExpect(status().isUnauthorized())
                                 .andExpect(jsonPath("$.data.errorCode").value("IDENTITY_210"));
+        }
+
+        @Test
+        void socialLoginWithMfaRequiredReturnsSameChallengeShapeAsPasswordLogin() throws Exception {
+                when(authDtoMapper.toSocialLoginCommand(any(SocialAuthRequest.class), anyString(), anyString()))
+                                .thenReturn(new SocialLoginCommand("GOOGLE", "token", null, "127.0.0.1", "Agent"));
+                when(socialAuthInputPort.execute(any()))
+                                .thenThrow(new IdentityException(IdentityErrorCode.OTP_REQUIRED,
+                                                "MFA code is required"));
+
+                mockMvc.perform(post("/api/v1/auth/social-login")
+                                .contentType(APPLICATION_JSON)
+                                .content("""
+                                                {
+                                                  "provider": "google",
+                                                  "providerToken": "token"
+                                                }
+                                                """))
+                                .andExpect(status().isBadRequest())
+                                .andExpect(jsonPath("$.data.errorCode").value("IDENTITY_211"));
+        }
+
+        @Test
+        void socialLoginPassesMfaCodeThroughToCommand() throws Exception {
+                Instant now = Instant.now();
+                SocialLoginResult result = new SocialLoginResult("user-789", "session-999", "access-social",
+                                "refresh-social", now.plus(Duration.ofMinutes(15)), now.plus(Duration.ofDays(7)), false);
+                AuthTokenResponse response = new AuthTokenResponse(result.userId(), result.sessionId(),
+                                result.refreshToken(), result.accessToken(), result.expiresAt(),
+                                result.sessionExpiresAt());
+
+                when(authDtoMapper.toSocialLoginCommand(eq(new SocialAuthRequest("google", "google-token", "123456")),
+                                anyString(), anyString()))
+                                .thenReturn(new SocialLoginCommand("google", "google-token", "123456", "127.0.0.1",
+                                                "Agent"));
+                when(socialAuthInputPort.execute(any())).thenReturn(result);
+                when(authDtoMapper.toAuthTokenResponse(result)).thenReturn(response);
+                when(authTokenResponseHandler.success(response, "web", "Social login successful!"))
+                                .thenReturn(ResponseEntity.ok(ApiResponse.success(response, "Social login successful!")));
+
+                mockMvc.perform(post("/api/v1/auth/social-login")
+                                .contentType(APPLICATION_JSON)
+                                .header("X-Client-Type", "web")
+                                .content("""
+                                                {
+                                                  "provider": "google",
+                                                  "providerToken": "google-token",
+                                                  "mfaCode": "123456"
+                                                }
+                                                """))
+                                .andExpect(status().isOk());
+
+                verify(socialAuthInputPort).execute(new SocialLoginCommand(
+                                "google", "google-token", "123456", "127.0.0.1", "Agent"));
         }
 
         @Test
