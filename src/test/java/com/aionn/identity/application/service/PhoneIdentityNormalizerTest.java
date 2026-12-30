@@ -66,6 +66,24 @@ class PhoneIdentityNormalizerTest {
     }
 
     @Test
+    void plusAndPlusLessShortInternationalFormsNormalizeIdentically() {
+        when(registrationPolicy.defaultCountryCallingCode()).thenReturn("VN");
+
+        assertThat(normalizer.toE164("+8484123456").value()).isEqualTo("+8484123456");
+        assertThat(normalizer.toE164("8484123456").value()).isEqualTo("+8484123456");
+    }
+
+    @Test
+    void equivalentStoredFormsCoverLegacyPrefixForms() {
+        when(registrationPolicy.defaultCountryCallingCode()).thenReturn("VN");
+
+        assertThat(normalizer.equivalentStoredForms("0912 345-678"))
+                .containsExactlyInAnyOrder("+84912345678", "84912345678", "0912345678", "912345678");
+        assertThat(normalizer.equivalentStoredForms("+8484123456"))
+                .containsExactlyInAnyOrder("+8484123456", "8484123456", "084123456", "84123456");
+    }
+
+    @Test
     void normalizeIfPhoneResolvesAllSupportedPhoneFormsToSameValue() {
         when(registrationPolicy.defaultCountryCallingCode()).thenReturn("VN");
 

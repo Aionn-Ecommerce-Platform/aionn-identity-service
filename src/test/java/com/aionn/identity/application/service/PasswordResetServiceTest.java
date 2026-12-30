@@ -174,6 +174,42 @@ class PasswordResetServiceTest {
     }
 
     @Test
+    void requestPasswordResetRoutesAmbiguousPhoneLikeIdentifierToPhoneAccount() {
+        UserSecurityPort.UserSecurityData phoneAccount = new UserSecurityPort.UserSecurityData(
+                "user-phone", "phone-hash", UserStatus.ACTIVE, false, null, null, 0);
+        when(phoneIdentityNormalizer.normalizeIfPhone("0912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678")).thenReturn(Optional.of(phoneAccount));
+        when(authPolicy.passwordResetTokenTtlMinutes()).thenReturn(30);
+
+        service.requestPasswordReset("0912345678", IP);
+
+        verify(passwordResetPort).savePasswordResetTokenHash(anyString(), eq("user-phone"),
+                any(Instant.class));
+        verify(integrationEventPublisher).publishPasswordResetRequested(eq("user-phone"), anyString());
+        verify(securityAuditPort).saveAuditLog("user-phone",
+                SecurityAuditEventType.PASSWORD_RESET_REQUESTED, IP);
+        verify(userSecurityPort, never()).findByIdentity("0912345678");
+    }
+
+    @Test
+    void requestPasswordResetStillTargetsUsernameAccountByItsNonPhoneIdentifier() {
+        UserSecurityPort.UserSecurityData usernameAccount = new UserSecurityPort.UserSecurityData(
+                "user-name", "name-hash", UserStatus.ACTIVE, false, null, null, 0);
+        when(phoneIdentityNormalizer.normalizeIfPhone("alice")).thenReturn(Optional.empty());
+        when(userSecurityPort.findByIdentity("alice")).thenReturn(Optional.of(usernameAccount));
+        when(authPolicy.passwordResetTokenTtlMinutes()).thenReturn(30);
+
+        service.requestPasswordReset("alice", IP);
+
+        verify(passwordResetPort).savePasswordResetTokenHash(anyString(), eq("user-name"),
+                any(Instant.class));
+        verify(integrationEventPublisher).publishPasswordResetRequested(eq("user-name"), anyString());
+        verify(securityAuditPort).saveAuditLog("user-name",
+                SecurityAuditEventType.PASSWORD_RESET_REQUESTED, IP);
+    }
+
+    @Test
     void passwordResetRateLimitRunsBeforeIdentityLookup() {
         when(abuseRateLimiter.check(eq("PASSWORD_RESET_IP"), eq(IP),
                 any(Integer.class), any(Integer.class))).thenReturn(false);

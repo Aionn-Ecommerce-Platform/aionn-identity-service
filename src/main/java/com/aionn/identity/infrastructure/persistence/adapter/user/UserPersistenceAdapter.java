@@ -7,6 +7,7 @@ import com.aionn.identity.infrastructure.persistence.repository.user.UserReposit
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
 import java.util.Optional;
 
 @Component
@@ -39,6 +40,16 @@ public class UserPersistenceAdapter implements UserPersistencePort {
     @Override
     public boolean existsByPhone(String phone) {
         return userRepository.existsByPhone(phone);
+    }
+
+    @Override
+    public boolean existsByPhoneEquivalent(Collection<String> phoneForms) {
+        return userRepository.existsByPhoneEquivalent(phoneForms);
+    }
+
+    @Override
+    public boolean existsByPhoneEquivalentExcludingUser(Collection<String> phoneForms, String excludedUserId) {
+        return userRepository.existsByPhoneEquivalentExcludingUser(phoneForms, excludedUserId);
     }
 
     @Override

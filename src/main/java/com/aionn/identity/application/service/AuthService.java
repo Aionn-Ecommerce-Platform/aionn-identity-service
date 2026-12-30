@@ -56,6 +56,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -317,28 +318,57 @@ public class AuthService {
     }
 
     private IdentityUser validateCredentials(String rawIdentity, String lookupIdentity, String password) {
-        var userSecurity = findUserSecurityByIdentity(lookupIdentity, rawIdentity)
-                .orElseThrow(() -> new IdentityException(IdentityErrorCode.INVALID_CREDENTIALS));
+        List<UserSecurityPort.UserSecurityData> candidates = findIdentityCandidates(rawIdentity, lookupIdentity);
+        if (candidates.isEmpty()) {
+            throw new IdentityException(IdentityErrorCode.INVALID_CREDENTIALS);
+        }
 
-        validateActiveAndUnlockedAccount(userSecurity, lookupIdentity);
-        if (userSecurity.passwordHash() == null || !passwordHasher.matches(password, userSecurity.passwordHash())) {
+        // Match the existing single-account contract: inactive or locked accounts reject before
+        // password evaluation so their failed-login counter is not touched.
+        List<UserSecurityPort.UserSecurityData> eligibleCandidates = candidates.stream()
+                .filter(candidate -> candidate.status().equals(UserStatus.ACTIVE))
+                .filter(candidate -> !isLocked(candidate.lockedUntil()))
+                .toList();
+        if (eligibleCandidates.isEmpty()) {
+            validateActiveAndUnlockedAccount(candidates.getFirst(), lookupIdentity);
+        }
+
+        // A phone-like identifier can match two accounts: a phone alias and another account's
+        // numeric username. The normalized phone candidate is listed first and wins a password
+        // tie, preserving phone login; the raw username candidate still authenticates with its
+        // own password. The selected account is always the one whose credentials were checked.
+        Optional<UserSecurityPort.UserSecurityData> matched = eligibleCandidates.stream()
+                .filter(candidate -> passwordMatches(candidate, password))
+                .findFirst();
+        if (matched.isEmpty()) {
             log.warn("Invalid password attempt for identity: {}", lookupIdentity);
-            recordFailedLoginAttempt(userSecurity);
+            for (UserSecurityPort.UserSecurityData candidate : eligibleCandidates) {
+                recordFailedLoginAttempt(candidate);
+            }
             identityMetrics.loginAttempt("failed");
             throw new IdentityException(IdentityErrorCode.INVALID_CREDENTIALS);
         }
-        return userPersistencePort.findById(userSecurity.userId())
+        return userPersistencePort.findById(matched.get().userId())
                 .orElseThrow(() -> new IdentityException(IdentityErrorCode.USER_NOT_FOUND));
     }
 
-    private Optional<UserSecurityPort.UserSecurityData> findUserSecurityByIdentity(
-            String lookupIdentity, String rawIdentity) {
-        Optional<UserSecurityPort.UserSecurityData> userSecurity = userSecurityPort.findByIdentity(lookupIdentity);
-        if (userSecurity.isEmpty() && !lookupIdentity.equals(rawIdentity)) {
+    private List<UserSecurityPort.UserSecurityData> findIdentityCandidates(
+            String rawIdentity, String lookupIdentity) {
+        List<UserSecurityPort.UserSecurityData> candidates = new ArrayList<>();
+        userSecurityPort.findByIdentity(lookupIdentity).ifPresent(candidates::add);
+        if (!lookupIdentity.equals(rawIdentity)) {
             // A purely numeric username must keep working even when the input also looks like a phone number.
-            return userSecurityPort.findByIdentity(rawIdentity);
+            userSecurityPort.findByIdentity(rawIdentity)
+                    .filter(candidate -> candidates.stream()
+                            .noneMatch(existing -> existing.userId().equals(candidate.userId())))
+                    .ifPresent(candidates::add);
         }
-        return userSecurity;
+        return candidates;
+    }
+
+    private boolean passwordMatches(UserSecurityPort.UserSecurityData candidate, String password) {
+        return candidate.passwordHash() != null
+                && passwordHasher.matches(password, candidate.passwordHash());
     }
 
     private void validateActiveAndUnlockedAccount(

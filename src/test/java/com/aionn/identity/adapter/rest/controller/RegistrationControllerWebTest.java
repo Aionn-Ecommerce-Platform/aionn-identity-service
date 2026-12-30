@@ -134,6 +134,42 @@ class RegistrationControllerWebTest {
     }
 
     @Test
+    void initiateRegistrationAcceptsCountryCodeWithoutPlus() throws Exception {
+        Instant now = Instant.now();
+        InitiateRegistrationResult result = new InitiateRegistrationResult(
+                "reg-2",
+                now.plusSeconds(60),
+                now.plusSeconds(300),
+                "123456");
+        RegistrationSessionResponse response = new RegistrationSessionResponse(
+                "reg-2",
+                result.resendAvailableAt(),
+                result.expiredAt(),
+                null);
+
+        when(registrationDtoMapper.toInitiateCommand(any(InitiateRegistrationRequest.class), eq("203.0.113.10")))
+                .thenReturn(new InitiateRegistrationCommand("84912345678", "captcha-ok", "203.0.113.10"));
+        when(initiateRegistrationInputPort.execute(any())).thenReturn(result);
+        when(registrationDtoMapper.toInitiateResponse(result)).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/registrations/initiate")
+                        .contentType(APPLICATION_JSON)
+                        .with(req -> { req.setRemoteAddr("203.0.113.10"); return req; })
+                        .content("""
+                                {
+                                  "phoneNumber": "84912345678",
+                                  "captchaToken": "captcha-ok"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.regId").value("reg-2"));
+
+        verify(registrationDtoMapper).toInitiateCommand(
+                new InitiateRegistrationRequest("84912345678", "captcha-ok"),
+                "203.0.113.10");
+    }
+
+    @Test
     void completeRegistrationResolvesClientContextBeforeDelegating() throws Exception {
         Instant now = Instant.now();
         CompleteRegistrationResult result = new CompleteRegistrationResult(

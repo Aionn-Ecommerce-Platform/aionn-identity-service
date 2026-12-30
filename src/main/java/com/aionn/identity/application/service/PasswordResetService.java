@@ -100,13 +100,23 @@ public class PasswordResetService {
         integrationEventPublisher.publishPasswordResetRequested(user.get().userId(), token);
     }
 
+    /**
+     * Resolves the account targeted by a password reset identifier.
+     *
+     * <p>Selection rule when an identifier could match two accounts (e.g. account A's
+     * username {@code 0912345678} and account B's phone {@code +84912345678}): a phone-like
+     * identifier always selects the normalized phone match when one exists, mirroring the
+     * phone-first precedence used by login. The raw identifier is consulted only when no
+     * normalized match exists, so a phone-like reset request never targets the colliding
+     * numeric username account. The caller-visible response remains unchanged either way.</p>
+     */
     private Optional<UserSecurityPort.UserSecurityData> findUserSecurityByIdentity(
             String lookupIdentity, String rawIdentity) {
-        Optional<UserSecurityPort.UserSecurityData> user = userSecurityPort.findByIdentity(lookupIdentity);
-        if (user.isEmpty() && !lookupIdentity.equals(rawIdentity)) {
-            return userSecurityPort.findByIdentity(rawIdentity);
+        Optional<UserSecurityPort.UserSecurityData> phoneMatch = userSecurityPort.findByIdentity(lookupIdentity);
+        if (phoneMatch.isPresent() || lookupIdentity.equals(rawIdentity)) {
+            return phoneMatch;
         }
-        return user;
+        return userSecurityPort.findByIdentity(rawIdentity);
     }
 
     private void enforcePasswordResetRateLimit(String identity, String ipAddress) {

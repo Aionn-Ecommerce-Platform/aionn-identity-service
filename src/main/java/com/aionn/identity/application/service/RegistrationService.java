@@ -80,7 +80,7 @@ public class RegistrationService {
         }
 
         PhoneNumber phoneNumber = validateAndNormalizePhoneNumber(command.identity());
-        if (userPersistencePort.existsByPhone(phoneNumber.value())) {
+        if (isPhoneTaken(phoneNumber.value())) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
         enforceRateLimits(command.ipAddress(), phoneNumber.value());
@@ -219,12 +219,19 @@ public class RegistrationService {
     }
 
     private void validateUniqueIdentity(String phoneNumber, String username) {
-        if (userPersistencePort.existsByPhone(phoneNumber)) {
+        if (isPhoneTaken(phoneNumber)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
         if (userPersistencePort.existsByUsername(username)) {
             throw new IdentityException(IdentityErrorCode.USERNAME_ALREADY_EXISTS);
         }
+    }
+
+    private boolean isPhoneTaken(String normalizedPhone) {
+        // Legacy rows may still hold the number in a local or plus-less form (e.g. 0912345678),
+        // so compare every equivalent form rather than only the canonical E.164 value.
+        return userPersistencePort.existsByPhoneEquivalent(
+                phoneIdentityNormalizer.equivalentStoredForms(normalizedPhone));
     }
 
     private PhoneNumber validateAndNormalizePhoneNumber(String identity) {

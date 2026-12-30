@@ -233,7 +233,11 @@ class AuthServiceTest {
     }
 
     private static IdentityUser activeUser() {
-        return IdentityUser.createNew(USER_ID, "u@example.com", null, "user", TestClocks.FIXED);
+        return activeUser(USER_ID);
+    }
+
+    private static IdentityUser activeUser(String userId) {
+        return IdentityUser.createNew(userId, "u@example.com", null, "user", TestClocks.FIXED);
     }
 
     private static UserSecurityPort.UserSecurityData security(boolean mfaEnabled, String mfaSecret) {
@@ -285,6 +289,7 @@ class AuthServiceTest {
                 .thenReturn(Optional.of("+84912345678"));
         when(userSecurityPort.findByIdentity("+84912345678"))
                 .thenReturn(Optional.of(security(false, null)));
+        when(userSecurityPort.findByIdentity("0912345678")).thenReturn(Optional.empty());
         when(passwordHasher.matches("pw", "hash")).thenReturn(true);
         when(userPersistencePort.findById(USER_ID)).thenReturn(Optional.of(activeUser()));
         when(userSecurityPort.findById(USER_ID)).thenReturn(Optional.of(security(false, null)));
@@ -298,7 +303,88 @@ class AuthServiceTest {
 
         assertThat(result).isSameAs(expected);
         verify(userSecurityPort).findByIdentity("+84912345678");
-        verify(userSecurityPort, never()).findByIdentity("0912345678");
+        verify(userSecurityPort).findByIdentity("0912345678");
+    }
+
+    @Test
+    void loginDisambiguatesNumericUsernameFromPhoneAliasByCredentials() {
+        LoginResult expected = new LoginResult("user-name", SESSION_ID, "access-token", "refresh",
+                Instant.now(), Instant.now().plus(Duration.ofDays(7)));
+        UserSecurityPort.UserSecurityData phoneAccount = new UserSecurityPort.UserSecurityData(
+                "user-phone", "phone-hash", UserStatus.ACTIVE, false, null, null, 0);
+        UserSecurityPort.UserSecurityData usernameAccount = new UserSecurityPort.UserSecurityData(
+                "user-name", "username-hash", UserStatus.ACTIVE, false, null, null, 0);
+        when(phoneIdentityNormalizer.normalizeIfPhone("0912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678")).thenReturn(Optional.of(phoneAccount));
+        when(userSecurityPort.findByIdentity("0912345678")).thenReturn(Optional.of(usernameAccount));
+        when(passwordHasher.matches("username-pw", "phone-hash")).thenReturn(false);
+        when(passwordHasher.matches("username-pw", "username-hash")).thenReturn(true);
+        when(userPersistencePort.findById("user-name")).thenReturn(Optional.of(activeUser("user-name")));
+        when(userSecurityPort.findById("user-name")).thenReturn(Optional.of(usernameAccount));
+        when(authPolicy.sessionExpiresDays()).thenReturn(7L);
+        stubTokenIssuance();
+        when(authResultMapper.toLoginResult(any(AuthSession.class), eq("access-token"), anyString(),
+                any(Instant.class))).thenReturn(expected);
+
+        LoginResult result = authService.login(
+                new LoginCommand("0912345678", "username-pw", null, "127.0.0.1", "agent"));
+
+        assertThat(result).isSameAs(expected);
+        verify(userSecurityPort).resetFailedLoginAttempts("user-name");
+        verify(userSecurityPort, never()).resetFailedLoginAttempts("user-phone");
+        verify(userSecurityPort, never()).recordFailedLoginAttempt(anyString(), any(Integer.class), any());
+    }
+
+    @Test
+    void loginPrefersPhoneCandidateWhenBothCandidatesAcceptTheSamePassword() {
+        LoginResult expected = new LoginResult("user-phone", SESSION_ID, "access-token", "refresh",
+                Instant.now(), Instant.now().plus(Duration.ofDays(7)));
+        UserSecurityPort.UserSecurityData phoneAccount = new UserSecurityPort.UserSecurityData(
+                "user-phone", "phone-hash", UserStatus.ACTIVE, false, null, null, 0);
+        UserSecurityPort.UserSecurityData usernameAccount = new UserSecurityPort.UserSecurityData(
+                "user-name", "username-hash", UserStatus.ACTIVE, false, null, null, 0);
+        when(phoneIdentityNormalizer.normalizeIfPhone("0912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678")).thenReturn(Optional.of(phoneAccount));
+        when(userSecurityPort.findByIdentity("0912345678")).thenReturn(Optional.of(usernameAccount));
+        when(passwordHasher.matches("shared-pw", "phone-hash")).thenReturn(true);
+        when(userPersistencePort.findById("user-phone")).thenReturn(Optional.of(activeUser("user-phone")));
+        when(userSecurityPort.findById("user-phone")).thenReturn(Optional.of(phoneAccount));
+        when(authPolicy.sessionExpiresDays()).thenReturn(7L);
+        stubTokenIssuance();
+        when(authResultMapper.toLoginResult(any(AuthSession.class), eq("access-token"), anyString(),
+                any(Instant.class))).thenReturn(expected);
+
+        LoginResult result = authService.login(
+                new LoginCommand("0912345678", "shared-pw", null, "127.0.0.1", "agent"));
+
+        assertThat(result).isSameAs(expected);
+        verify(passwordHasher, never()).matches("shared-pw", "username-hash");
+        verify(userSecurityPort).resetFailedLoginAttempts("user-phone");
+    }
+
+    @Test
+    void loginRecordsFailedAttemptsOnlyForEvaluatedCandidates() {
+        UserSecurityPort.UserSecurityData phoneAccount = new UserSecurityPort.UserSecurityData(
+                "user-phone", "phone-hash", UserStatus.ACTIVE, false, null, null, 0);
+        UserSecurityPort.UserSecurityData usernameAccount = new UserSecurityPort.UserSecurityData(
+                "user-name", "username-hash", UserStatus.ACTIVE, false, null, null, 0);
+        when(phoneIdentityNormalizer.normalizeIfPhone("0912345678"))
+                .thenReturn(Optional.of("+84912345678"));
+        when(userSecurityPort.findByIdentity("+84912345678")).thenReturn(Optional.of(phoneAccount));
+        when(userSecurityPort.findByIdentity("0912345678")).thenReturn(Optional.of(usernameAccount));
+        when(passwordHasher.matches("wrong-pw", "phone-hash")).thenReturn(false);
+        when(passwordHasher.matches("wrong-pw", "username-hash")).thenReturn(false);
+        when(authPolicy.maxFailedLoginAttempts()).thenReturn(5);
+
+        assertErrorCode(IdentityErrorCode.INVALID_CREDENTIALS,
+                () -> authService.login(
+                        new LoginCommand("0912345678", "wrong-pw", null, "127.0.0.1", "agent")));
+
+        verify(userSecurityPort).recordFailedLoginAttempt(eq("user-phone"), eq(5), any(Instant.class));
+        verify(userSecurityPort).recordFailedLoginAttempt(eq("user-name"), eq(5), any(Instant.class));
+        verify(identityMetrics).loginAttempt("failed");
     }
 
     @Test

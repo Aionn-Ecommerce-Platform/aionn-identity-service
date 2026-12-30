@@ -13,6 +13,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +30,28 @@ public interface UserRepository extends JpaRepository<UserEntity, String> {
         Optional<UserEntity> findByUsernameIgnoreCase(String username);
 
         boolean existsByPhone(String phone);
+
+        @Query(value = """
+                SELECT EXISTS (
+                    SELECT 1 FROM users u
+                    WHERE u.deleted_at IS NULL
+                      AND u.phone IS NOT NULL
+                      AND regexp_replace(u.phone, '[^0-9+]', '', 'g') IN (:phoneForms)
+                )
+                """, nativeQuery = true)
+        boolean existsByPhoneEquivalent(@Param("phoneForms") Collection<String> phoneForms);
+
+        @Query(value = """
+                SELECT EXISTS (
+                    SELECT 1 FROM users u
+                    WHERE u.deleted_at IS NULL
+                      AND u.phone IS NOT NULL
+                      AND regexp_replace(u.phone, '[^0-9+]', '', 'g') IN (:phoneForms)
+                      AND u.user_id <> :excludedUserId
+                )
+                """, nativeQuery = true)
+        boolean existsByPhoneEquivalentExcludingUser(@Param("phoneForms") Collection<String> phoneForms,
+                        @Param("excludedUserId") String excludedUserId);
 
         boolean existsByUsernameIgnoreCase(String username);
 

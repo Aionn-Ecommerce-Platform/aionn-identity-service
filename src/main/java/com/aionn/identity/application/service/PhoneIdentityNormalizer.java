@@ -5,7 +5,9 @@ import com.aionn.sharedkernel.domain.vo.PhoneNumber;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Single source of truth for turning a user-typed phone number into the
@@ -21,9 +23,11 @@ public class PhoneIdentityNormalizer {
      * Shortest national number we accept after a calling code typed without the
      * leading '+'. Shorter digit strings are treated as local numbers instead, so
      * a local number that happens to start with the calling code digits is not
-     * misread as international.
+     * misread as international. Eight digits keeps a plus-less E.164 number such
+     * as {@code 8484123456} equivalent to {@code +8484123456}, while the shorter
+     * local number {@code 84123456} still resolves to {@code +8484123456}.
      */
-    static final int MIN_NATIONAL_NUMBER_LENGTH = 9;
+    static final int MIN_NATIONAL_NUMBER_LENGTH = 8;
 
     private final RegistrationPolicy registrationPolicy;
 
@@ -69,5 +73,33 @@ public class PhoneIdentityNormalizer {
         } catch (IllegalArgumentException ex) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * Returns every digit spelling that normalizes to the same phone identity as
+     * {@code rawPhone}. Used to find rows saved before normalization existed and
+     * stored verbatim, e.g. {@code 0912345678} for an incoming
+     * {@code +84912345678}. Formatting characters are removed by the persistence
+     * lookup; this method covers the identity-equivalent prefix forms.
+     */
+    public Set<String> equivalentStoredForms(String rawPhone) {
+        String e164 = toE164(rawPhone).value();
+        Set<String> forms = new LinkedHashSet<>();
+        forms.add(e164);
+        String callingCode = "+" + defaultCallingCodeDigits();
+        if (e164.startsWith(callingCode)) {
+            String nationalNumber = e164.substring(callingCode.length());
+            forms.add(e164.substring(1));
+            forms.add(nationalNumber);
+            forms.add("0" + nationalNumber);
+        }
+        return forms;
+    }
+
+    private String defaultCallingCodeDigits() {
+        String nationalProbe = "123456789";
+        String withDefaultCountry = PhoneNumber.of("0" + nationalProbe)
+                .toE164(registrationPolicy.defaultCountryCallingCode());
+        return withDefaultCountry.substring(1, withDefaultCountry.length() - nationalProbe.length());
     }
 }

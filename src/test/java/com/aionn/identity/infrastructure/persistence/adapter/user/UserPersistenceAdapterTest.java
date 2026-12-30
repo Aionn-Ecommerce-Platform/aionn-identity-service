@@ -12,6 +12,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -108,6 +109,22 @@ class UserPersistenceAdapterTest {
         when(userRepository.existsByPhone("+84912345678")).thenReturn(true);
 
         assertThat(adapter.existsByPhone("+84912345678")).isTrue();
+    }
+
+    @Test
+    void existsByPhoneEquivalentDelegates() {
+        List<String> forms = List.of("+84912345678", "0912345678");
+        when(userRepository.existsByPhoneEquivalent(forms)).thenReturn(true);
+
+        assertThat(adapter.existsByPhoneEquivalent(forms)).isTrue();
+    }
+
+    @Test
+    void existsByPhoneEquivalentExcludingUserDelegates() {
+        List<String> forms = List.of("+84912345678", "0912345678");
+        when(userRepository.existsByPhoneEquivalentExcludingUser(forms, USER_ID)).thenReturn(true);
+
+        assertThat(adapter.existsByPhoneEquivalentExcludingUser(forms, USER_ID)).isTrue();
     }
 
     @Test

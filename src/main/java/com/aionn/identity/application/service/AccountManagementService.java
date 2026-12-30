@@ -175,7 +175,7 @@ public class AccountManagementService {
             throw new IdentityException(IdentityErrorCode.PHONE_REQUIRED, "New phone must not be blank");
         }
         String normalizedPhone = normalizePhone(newPhone);
-        if (userPersistencePort.existsByPhone(normalizedPhone)) {
+        if (isPhoneTakenByAnotherUser(normalizedPhone, userId)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
 
@@ -201,14 +201,20 @@ public class AccountManagementService {
         }
     }
 
+    private boolean isPhoneTakenByAnotherUser(String normalizedPhone, String userId) {
+        // Legacy rows may still hold the number in a local or plus-less form (e.g. 0912345678),
+        // so compare every equivalent form rather than only the canonical E.164 value.
+        var equivalentForms = phoneIdentityNormalizer.equivalentStoredForms(normalizedPhone);
+        return userPersistencePort.existsByPhoneEquivalentExcludingUser(equivalentForms, userId);
+    }
+
     public UserProfileView confirmPhoneChange(String userId, String otpCode) {
         IdentityUser user = getActiveUser(userId);
         UserOtpChallenge challenge = getChallenge(userId, UserOtpPurpose.CHANGE_PHONE,
                 IdentityErrorCode.PHONE_CHANGE_NOT_FOUND);
         validateOtp(challenge, otpCode);
 
-        if (userPersistencePort.existsByPhone(challenge.pendingValue())
-                && !challenge.pendingValue().equals(user.getPhone())) {
+        if (isPhoneTakenByAnotherUser(challenge.pendingValue(), userId)) {
             throw new IdentityException(IdentityErrorCode.PHONE_ALREADY_EXISTS);
         }
 
